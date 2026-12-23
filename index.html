@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="data:,">
+<title>.</title>
+<style>
+  :root { --bg:#000000; --text:#000000; --caret:#ffffff; --ui:#666666; --ui-active:#ffffff; --selection:rgba(255,255,255,.18); --bar-height:48px }
+  * { box-sizing:border-box }
+  html,body { margin:0; padding:0; width:100%; height:100%; background:var(--bg); overflow:hidden }
+  #app { display:flex; flex-direction:column; width:100%; height:100vh; height:100dvh; background:var(--bg) }
+  #editor { flex:1 1 auto; min-height:0; width:100%; margin:0; padding:16px; border:0; outline:none; resize:none; border-radius:0; background:var(--bg); color:var(--text); -webkit-text-fill-color:var(--text); caret-color:var(--caret); font:16px/1.5 monospace; tab-size:4; white-space:pre-wrap; overflow-wrap:anywhere; overflow-y:auto; appearance:none; -webkit-tap-highlight-color:transparent }
+  #editor:hover,#editor:focus,#editor:active,#editor:focus-visible { color:var(--text); -webkit-text-fill-color:var(--text); background:var(--bg); outline:none }
+  #editor::selection { background:var(--selection); color:var(--text) }
+  #bar { flex:0 0 auto; display:flex; align-items:stretch; height:calc(var(--bar-height) + env(safe-area-inset-bottom,0px)); padding:0 8px env(safe-area-inset-bottom,0px); background:var(--bg); gap:4px }
+  #slots { flex:1 1 auto; min-width:0; display:flex; justify-content:center; gap:2px }
+  button { font:15px/1 monospace; color:var(--ui); background:var(--bg); border:0; border-radius:6px; padding:0; cursor:pointer; touch-action:manipulation; -webkit-tap-highlight-color:transparent; user-select:none }
+  button:hover { color:var(--ui-active) } button:focus-visible { outline:1px solid var(--ui) }
+  #slots button { flex:1 1 0; min-width:0; max-width:44px }
+  #slots button[aria-pressed="true"] { color:var(--ui-active); box-shadow:inset 0 -2px 0 var(--ui-active) }
+  #copy { flex:0 0 auto; min-width:60px; padding:0 8px; font-size:13px }
+</style>
+</head>
+<body><div id="app">
+  <textarea id="editor" aria-label="Document" spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" wrap="soft"></textarea>
+  <footer id="bar"><nav id="slots" aria-label="Documents"></nav><button id="copy" type="button">Copy</button></footer>
+</div>
+<script>
+(function () {
+  'use strict';
+  var SLOTS=['1','2','3','4','5','6','7','8','9','0'], SAVE_DELAY_MS=300, COPIED_MS=1200;
+  var editor=document.getElementById('editor'), slotsNav=document.getElementById('slots'), copyButton=document.getElementById('copy'), app=document.getElementById('app');
+  var documents={}, activeSlot='1', dirty={}, saveTimer=null, copiedTimer=null, revision=0;
+  function loadDocuments() {
+    return fetch('/api/documents',{cache:'no-store'}).then(function(r){if(!r.ok)throw new Error('Load failed');return r.json()}).then(function(data){
+      SLOTS.forEach(function(slot){documents[slot]=typeof data.documents[slot]==='string'?data.documents[slot]:''});
+      editor.value=documents[activeSlot]; updateSlotButtons();
+      /* Import old local-only entries once when the shared D1 database is empty. */
+      if(data.empty){var legacy={}; SLOTS.forEach(function(slot){try{var v=localStorage.getItem('document'+slot);if(typeof v==='string'&&v)legacy[slot]=v}catch(e){}}); if(Object.keys(legacy).length) saveDocuments(legacy);}
+    }).catch(function(){editor.placeholder='Unable to load saved documents. Check your connection and refresh.';});
+  }
+  function saveDocuments(changes) {
+    var sent={}; Object.keys(changes).forEach(function(slot){sent[slot]=changes[slot]});
+    fetch('/api/documents',{method:'PUT',headers:{'content-type':'application/json'},body:JSON.stringify({documents:sent})}).then(function(r){if(!r.ok)throw new Error('Save failed');return r.json()}).then(function(){Object.keys(sent).forEach(function(slot){if(documents[slot]===sent[slot])delete dirty[slot]})}).catch(function(){/* Retain dirty edits and retry on the next interaction or page visibility change. */});
+  }
+  function saveDirtyDocuments(){if(saveTimer!==null){clearTimeout(saveTimer);saveTimer=null}var changes={};Object.keys(dirty).forEach(function(slot){changes[slot]=documents[slot]});if(Object.keys(changes).length)saveDocuments(changes)}
+  function scheduleSave(){if(saveTimer!==null)clearTimeout(saveTimer);saveTimer=setTimeout(saveDirtyDocuments,SAVE_DELAY_MS)}
+  function renderSlotButtons(){SLOTS.forEach(function(slot){var b=document.createElement('button');b.type='button';b.textContent=slot;b.dataset.slot=slot;b.setAttribute('aria-label','Document '+slot);b.setAttribute('aria-pressed','false');slotsNav.appendChild(b)})}
+  function updateSlotButtons(){var buttons=slotsNav.querySelectorAll('button');for(var i=0;i<buttons.length;i++)buttons[i].setAttribute('aria-pressed',buttons[i].dataset.slot===activeSlot?'true':'false')}
+  function switchSlot(slot){if(slot===activeSlot){editor.focus();return}documents[activeSlot]=editor.value;if(dirty[activeSlot])saveDirtyDocuments();activeSlot=slot;editor.value=documents[slot];editor.scrollTop=0;updateSlotButtons();editor.focus();var end=editor.value.length;try{editor.setSelectionRange(end,end)}catch(e){}}
+  function onInput(){documents[activeSlot]=editor.value;dirty[activeSlot]=true;revision++;scheduleSave()}
+  function insertTab(){editor.focus();var inserted=false;try{inserted=document.execCommand('insertText',false,'\t')}catch(e){}if(!inserted){editor.setRangeText('\t',editor.selectionStart,editor.selectionEnd,'end');onInput()}}
+  function onKeyDown(e){if(e.key==='Tab'&&!e.shiftKey&&!e.ctrlKey&&!e.altKey&&!e.metaKey){e.preventDefault();insertTab()}}
+  function showCopied(text){copyButton.textContent=text;if(copiedTimer!==null)clearTimeout(copiedTimer);copiedTimer=setTimeout(function(){copyButton.textContent='Copy';copiedTimer=null},COPIED_MS)}
+  function fallbackCopy(text){var had= document.activeElement===editor,start=editor.selectionStart,end=editor.selectionEnd,direction=editor.selectionDirection,scroll=editor.scrollTop,temp=document.createElement('textarea');temp.value=text;temp.setAttribute('readonly','');temp.style.cssText='position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;font-size:16px';document.body.appendChild(temp);temp.focus();temp.select();temp.setSelectionRange(0,text.length);var ok=false;try{ok=document.execCommand('copy')}catch(e){}document.body.removeChild(temp);if(had){editor.focus({preventScroll:true});try{editor.setSelectionRange(start,end,direction)}catch(e){}editor.scrollTop=scroll}return ok}
+  function copyActiveDocument(){var text=editor.value;function done(ok){showCopied(ok?'Copied':'Failed')}if(navigator.clipboard&&window.isSecureContext)navigator.clipboard.writeText(text).then(function(){done(true)},function(){done(fallbackCopy(text))});else done(fallbackCopy(text))}
+  function fitToViewport(){if(window.visualViewport){app.style.height=window.visualViewport.height+'px';window.scrollTo(0,0)}}
+  function init(){renderSlotButtons();editor.addEventListener('input',onInput);editor.addEventListener('keydown',onKeyDown);document.getElementById('bar').addEventListener('mousedown',function(e){e.preventDefault()});document.getElementById('bar').addEventListener('touchstart',function(e){if(e.target.tagName==='BUTTON')e.preventDefault()},{passive:false});slotsNav.addEventListener('click',function(e){var b=e.target.closest('button');if(b&&b.dataset.slot)switchSlot(b.dataset.slot)});copyButton.addEventListener('click',copyActiveDocument);window.addEventListener('pagehide',saveDirtyDocuments);document.addEventListener('visibilitychange',function(){if(document.visibilityState==='hidden')saveDirtyDocuments()});if(window.visualViewport){window.visualViewport.addEventListener('resize',fitToViewport);window.visualViewport.addEventListener('scroll',fitToViewport);fitToViewport()}loadDocuments().then(function(){editor.focus()})}
+  init();
+})();
+</script></body></html>
+
